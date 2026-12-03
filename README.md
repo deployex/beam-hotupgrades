@@ -29,7 +29,7 @@ It says what is being decided, who it suits, what one real release looked like, 
 ### It is a choice for each release
 
 Adopting hot upgrades does not mean that every release becomes one.
-A release is hot-upgraded when it can be, and deployed in full when it cannot: a new Erlang or Elixir, a library with native code, a change nobody wrote the instructions for.
+A release is hot-upgraded when it can be, and deployed in full when it cannot: a new Erlang or Elixir, a library whose native code changed, a change nobody wrote the instructions for.
 A deployment tool checks that for each release, see [Checking whether a hot upgrade is possible](#checking-whether-a-hot-upgrade-is-possible), and the full deployment stays in place as the way every release can always go out.
 
 So the question is not whether the project can live without restarts.
@@ -110,6 +110,8 @@ More tests on the same application, each a release that changed one thing while 
 | The version of LiveView, with a page open | The ten modules of the library that differed were loaded, and 136 modules of the application with them: its LiveViews and components are compiled against the library. The open page crashed on its next event, on a function value it had kept, and reconnected |
 | A value read at compile time, given another value in `runtime.exs` | With a migration step that boots the release before the upgrade: the step failed, the upgrade was refused and the node kept running. Without one: the upgrade installed, and the node could not boot again |
 | A file the application loads into memory when it boots, and a VM flag | The new file was on disk and the new flag in `vm.args`. The node went on with the old data and the old flag until a restart |
+| Seven dependencies on a new version, among them the database connection pool and a library with an optional NIF | All were upgraded with generated instructions, and the pool answered on its new code. The release held no shared object for that NIF, and the module that loads it was identical in the two versions, so it was not loaded again |
+| A map cached in `persistent_term` gained a key that the new code reads | The function reading it raised from the moment the code was loaded until the cache refreshed itself, three minutes later |
 
 The last runs were with the application in use:
 
@@ -145,7 +147,7 @@ What the difference cannot show is written by hand, as a file in the repository 
 **What about the dependencies?**
 Each one that changes version gets its own instructions, the ones the project does not declare included.
 Most only have their modules loaded.
-One that changes what its processes hold needs the hand-written file above, and one with native code makes the release a full deployment. See [Assess every dependency you upgrade, one at a time](#good-practices-for-a-project-that-can-be-hot-upgraded).
+One that changes what its processes hold needs the hand-written file above, and one whose native code changed makes the release a full deployment. See [Assess every dependency you upgrade, one at a time](#good-practices-for-a-project-that-can-be-hot-upgraded).
 
 **What about the state of running processes?**
 A process whose state changes shape migrates it in `code_change/3`.
@@ -248,7 +250,7 @@ A value read once from the configuration or the environment stays as it was afte
 Expose a function that reads it again, as `Phoenix.Endpoint.config_change/2` does for the endpoint and its static manifest, so the application can call it from `config_change/3`.
 
 **6. Say so when you cannot.**
-A NIF, a port driver, or a release that changes how nodes talk to each other cannot be replaced in a running node, see [Do not hot-upgrade native code](#good-practices-for-a-project-that-can-be-hot-upgraded).
+A NIF, a port driver, or a release that changes how nodes talk to each other cannot be replaced in a running node, see [Do not hot-upgrade native code that changed](#good-practices-for-a-project-that-can-be-hot-upgraded).
 A line in the README saves the application's team from finding out in production.
 
 **7. Upgrade between two of your own versions in CI.**
@@ -564,9 +566,16 @@ A migration that changes the type of a column changes what a prepared statement 
 The query fails once on each connection that had prepared it, and works again after that, so a release that changes a column type in place gives a burst of errors as wide as the pool.
 Adding a column does not do it. For a type, add the new column, move the data, and drop the old one in a later release.
 
-**Do not hot-upgrade native code.**
+**Do not hot-upgrade native code that changed.**
 A dependency that loads a NIF or a port driver brings a shared object that the VM loads outside the normal code path, and replacing it in a live node has rules of its own.
+A new version of the module that calls `erlang:load_nif/2` loads the library again, and that load fails with `on_load_failure` unless the library defines the `upgrade` callback, which few do. It fails the same way when the shared object is the one already loaded, and the node goes on with the old module and the old library.
 Unless the library documents support for it, move those versions with a full deployment.
+
+What decides it is the native part, not the dependency as a whole.
+Compare the two releases: the module that loads the library, and the shared object under `priv`.
+When both are identical, the upgrade loads the other modules of the dependency and never touches the native code, so the release can be hot-upgraded.
+When the shared object changed and the module did not, the node keeps running the old library under the new version number, which is worse than a failure, so that is a full deployment too.
+A library whose NIF is optional may not have it in the release at all: if no shared object was built for the platform that is deployed, there is no native code to replace.
 
 **Give every build its own version.**
 Upgrades are computed from one version to another, so two builds sharing a version cannot be told apart, and the appup has nothing to describe.

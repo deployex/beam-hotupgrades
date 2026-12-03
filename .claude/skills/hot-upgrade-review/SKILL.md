@@ -15,7 +15,7 @@ Go through the diff and flag anything in these categories. Report concrete file/
 
 - `.tool-versions`, `mix.exs` Erlang/OTP or Elixir version pins changed.
 - A Config Provider module's code changed (not just the values it produces).
-- A dependency that loads a NIF or port driver was upgraded, and the library does not document hot-upgrade support for that version range.
+- A dependency that loads a NIF or port driver was upgraded, its native part changed between the two versions (the module that calls `load_nif`, or the shared object under `priv`, compared in the two built releases), and the library does not document hot-upgrade support for that version range. When both are identical, or the release has no shared object for the deployed platform, the dependency is upgraded like any other.
 
 ## Needs an explicit appup instruction, not just the generated one
 

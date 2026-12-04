@@ -568,7 +568,8 @@ Adding a column does not do it. For a type, add the new column, move the data, a
 
 **Do not hot-upgrade native code that changed.**
 A dependency that loads a NIF or a port driver brings a shared object that the VM loads outside the normal code path, and replacing it in a live node has rules of its own.
-A new version of the module that calls `erlang:load_nif/2` loads the library again, and that load fails with `on_load_failure` unless the library defines the `upgrade` callback, which few do. It fails the same way when the shared object is the one already loaded, and the node goes on with the old module and the old library.
+A new version of the module that calls `erlang:load_nif/2` loads the library again, and that load fails with `on_load_failure` unless the library defines the `upgrade` callback, which few do. It fails the same way when the shared object is the one already loaded.
+Inside a release upgrade that failure comes after the point of no return: `release_handler:install_release/1` returns the error and the node restarts on the old release, in the same operating system process, with everything its processes held gone.
 Unless the library documents support for it, move those versions with a full deployment.
 
 What decides it is the native part, not the dependency as a whole.

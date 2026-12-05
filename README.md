@@ -444,6 +444,22 @@ A telemetry handler is where this is met most often, since it is attached once, 
 After an upgrade of that module the first event raises inside the handler, and Telemetry detaches a handler that fails: from then on the event is simply not handled, with one line in the log to say so.
 Attach `&__MODULE__.handle_event/4`, which Telemetry itself asks for with a warning at attach time.
 
+`:logger` filters have the same lifetime and the same failure.
+`:logger.add_primary_filter/2` and `add_handler_filter/3` keep whatever fun they were given for as long as the node runs it, and a closure over the module that attached it fails the same way Telemetry's does.
+`:logger` catches the error, removes the filter, and logs `removed_failing_filter`, so whatever that filter was dropping or redacting from then on goes through unfiltered, with one line to say the filter is gone and none to say what it was protecting.
+Attach `{&MyApp.LogFilters.drop_health/2, []}`, not an `fn` or a local capture.
+
+The same rule reaches past state, ETS and messages into anything a library keeps and calls back into later.
+A child specification is kept by its supervisor and used again at every restart: `{Task, fn -> warm_cache() end}` in a children list is the closure problem above, one level removed, and fails the same way on the restart after the module that built the `fn` is replaced.
+A connection pool keeps `configure:` and `after_connect:` the same way, a `Telemetry.Metrics` reporter keeps `measurement:`, `tag_values:`, `keep:` and `drop:`, and `:ssl` keeps `sni_fun:` and `verify_fun:`.
+Pass `{MyApp.Cache, :warm, []}` or a capture of an exported function wherever a library asks for one of these, not an inline `fn`.
+
+**Know that `@on_load` runs again on every load, not only the first.**
+A module's `on_load` function runs once its code is loaded and before the module is available for use, and a hot upgrade loads the new version of every module it touches, whether or not the module ran on this node before.
+A module already running gets its `on_load` function run a second time, on the same node, for code that was never cold-started.
+Code written assuming `on_load` only ever happens once, seeding a table, starting a watcher, registering something that cannot be registered twice, duplicates the work or raises on that second call.
+Guard it, or move that work to `Application.start/2` or a supervised process, which a hot upgrade does not call again on its own.
+
 **Let long-running processes re-enter their loop through the module.**
 The VM keeps two versions of a module, the current one and the old one, and a process that is executing old code stays there until it makes a fully qualified call.
 The old code does not stay for long: it is purged when the release is made permanent, which a deployment tool does right after installing it, and any process still in it is killed.
@@ -519,6 +535,10 @@ def code_change(_old_vsn, state, _extra), do: {:ok, %MyApp.State{count: state.co
 A `gen_statem` callback module takes a different shape, `code_change/4`, with state and data as separate arguments and `{ok, NewState, NewData}` as the return.
 Implement the callback your behaviour actually calls.
 An appup instruction that specifies `{advanced, Extra}` against a module missing the matching callback does not skip the migration, it crashes the process with `undef`.
+
+`code_change/3` sees and returns the state a callback holds, and nothing else.
+A value kept with `Process.put/2` is not part of that state, is never passed to `code_change/3`, and is not migrated: it stays exactly as `init/1` or an earlier call left it, under the new code, until something in the new code overwrites it or the process restarts.
+Keep anything a later release might need to reshape in the state the callback returns, not the process dictionary.
 
 **Treat a supervision tree change as a step of its own.**
 An upgrade changes code, it does not change the shape of the running system, so a server you added is not started and one you removed is not stopped.
@@ -633,6 +653,9 @@ When a release adds a child to a supervisor, or removes one, the upgrade alone d
 
 That is `{update, Module, supervisor}` doing what it is defined to do.
 It loads the new supervisor module and re-reads `init/1`, so the restart strategy and the child specifications the supervisor knows about are the new ones, but the children that are already running are left exactly as they are.
+Re-reading means running it, not just consulting what it returns: `supervisor:code_change/3` calls `Module:init(Args)` directly, on the live supervisor process, the same call that ran when the node booted.
+A side effect sitting in a supervisor's `init/1`, an `ets:new/2` with a name already taken, a second `:telemetry.attach`, an `Application.put_env/3`, runs again and fails or duplicates work on that second call, even though nothing about the supervisor's own behaviour needed it to.
+Keep a supervisor's `init/1` free of side effects, the same discipline `Application.start/2` already asks for: a hot upgrade can call this one a second time on a node that never restarted.
 
 **Jellyfish cannot generate this for you.**
 It builds the appup by comparing the compiled modules of the two versions, so it sees that a module was added, changed or deleted.

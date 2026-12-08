@@ -14,6 +14,9 @@ You can also write or extend appups by hand when an upgrade needs actions that c
 [relup-guard-elixir](https://github.com/deployex/relup-guard-elixir) and [relup-guard-erlang](https://github.com/deployex/relup-guard-erlang) are CI actions that boot a real release and apply a real upgrade against it on every pull request, for Mix and rebar3/relx releases respectively.
 They automate the "exercise the upgrade before production" practice from [Good practices for a project that can be hot-upgraded](#good-practices-for-a-project-that-can-be-hot-upgraded), they do not replace it, a failure they catch is still worth reproducing by hand on a real node.
 
+[CredoHotUpgrades](https://github.com/deployex/credo_hot_upgrades) checks an Elixir codebase against the patterns in [Good practices](#good-practices-for-a-project-that-can-be-hot-upgraded) with Credo, in the same step that already compiles the project.
+It reads one version of the source, for patterns that are wrong regardless of what the other version looks like, which is why it runs before relup-guard rather than instead of it: relup-guard still exercises the upgrade itself, against two real builds.
+
 Most releases do not need a full deployment.
 You do not change OTP or your libraries often, and a hot upgrade combines with migrations to ship a change with no downtime at all.
 High availability is not free though, it is something you design for, and this guide covers the part of that design that shows up at deployment time.
@@ -500,6 +503,19 @@ Under `brutal_purge`, a process still executing the old code when the purge runs
 A NIF library follows the same timing from the native side, its `unload` callback only runs once the module instance it belongs to is purged, so a NIF-backed module left under `brutal_purge` can have its process killed while a call into the library is still in progress.
 Hand-edit the generated appup to set `soft_purge` on a specific module when this matters, the same way as [adding or removing a supervision-tree child](#adding-or-removing-a-process-in-the-supervision-tree).
 
+**A process that drives its own upgrade can be suspended too late to notice.**
+Before an `update` instruction loads new code into a process, `release_handler` suspends it with `sys:suspend/1`, and that call carries its own timeout, five seconds by default, independent of how long anything behind that process takes.
+A process can be slow to answer for a reason that has nothing to do with being stuck, it can simply be in the middle of a long call.
+When the suspend request goes unanswered inside that window, `release_handler` gives up and treats the suspend as failed, but the request is still sitting in the process's mailbox.
+Once the process finishes what it was doing and returns to its main loop, it finds that request waiting and suspends anyway, exactly as if it had answered in time.
+Nobody resumes it: `release_handler` already moved on believing the suspend never happened.
+A process in that state does not crash and is not restarted.
+It answers nothing, forever, until the node restarts.
+
+This needs a specific coincidence: the process has to be inside a call long enough to miss the five-second window, and its own module has to be the target of an `update` instruction, not a `load_module` one, which never suspends anyone.
+Both are more likely for a process that is itself part of the machinery applying the upgrade, since it is often waiting on `release_handler` at the exact moment the upgrade reaches its own code.
+Keep the call into `release_handler` out of the process whose own module the upgrade might update, or confirm that module's appup entry stays `load_module` rather than `update`, before letting it drive an upgrade that could touch itself.
+
 **A request in flight is a process inside your code.**
 The process that serves an HTTP request is executing your plug, your controller, your template.
 When one of those modules is replaced, that process is still inside the old version, and it is killed like any other: the client gets a response cut short, or none at all, and nothing tries the request again.
@@ -792,6 +808,7 @@ The more of your release that is state living inside processes, the more that as
 ## Additional Resources
 
 - [Jellyfish][jyf] - AppUp file generation for Elixir releases
+- [CredoHotUpgrades](https://github.com/deployex/credo_hot_upgrades) - Credo checks that catch the patterns in this guide in source, before a release is even built
 - [relup-guard-elixir](https://github.com/deployex/relup-guard-elixir) - CI action that applies a real upgrade against a booted Mix release on every pull request
 - [relup-guard-erlang](https://github.com/deployex/relup-guard-erlang) - the same check for rebar3/relx releases
 - [DeployEx](https://github.com/deployex/deployex) - a deployment tool that applies this mechanism to monitored applications and to itself
